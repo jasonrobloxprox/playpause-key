@@ -1,0 +1,50 @@
+//! PlayPause Key: turns one key into the media Play/Pause key.
+//!
+//! Two roles share this one exe:
+//! - `--background`: the part that stays running. It owns the key and the tray icon, and sleeps in between.
+//! - no arguments: the settings window. It exits when closed, so its memory is given back.
+#![windows_subsystem = "windows"]
+
+mod background;
+mod config;
+mod settings;
+
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, WM_APP};
+
+#[link(name = "user32")]
+#[link(name = "gdi32")]
+#[link(name = "shell32")]
+#[link(name = "advapi32")]
+#[link(name = "kernel32")]
+extern "system" {}
+
+/// Re-read the settings file. The background part answers with its STATUS_ value.
+pub const MSG_RELOAD: u32 = WM_APP + 1;
+/// Let go of the key while the settings window waits for a new one.
+pub const MSG_RELEASE: u32 = WM_APP + 2;
+
+pub const STATUS_OFF: isize = 1;
+pub const STATUS_WORKING: isize = 2;
+pub const STATUS_TAKEN: isize = 3;
+
+pub const BACKGROUND_CLASS: &str = "PlayPauseKey.Background";
+pub const SETTINGS_CLASS: &str = "PlayPauseKey.Settings";
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+pub fn find(class: &str) -> windows_sys::Win32::Foundation::HWND {
+    unsafe { FindWindowW(wide(class).as_ptr(), std::ptr::null()) }
+}
+
+/// Starts this same exe in its other role.
+pub fn start_self(args: &[&str]) {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).args(args).spawn();
+    }
+}
+
+fn main() {
+    if std::env::args().any(|a| a == "--background") { background::run() } else { settings::run() }
+}
