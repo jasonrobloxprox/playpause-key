@@ -9,6 +9,7 @@ mod background;
 mod config;
 mod settings;
 
+use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, WM_APP};
 
 #[link(name = "user32")]
@@ -46,5 +47,7 @@ pub fn start_self(args: &[&str]) {
 }
 
 fn main() {
+    // Only load DLLs from System32, so a fake one dropped beside the exe is ignored.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); }
     if std::env::args().any(|a| a == "--background") { background::run() } else { settings::run() }
 }
