@@ -28,6 +28,7 @@ const BUTTONS: [(i32, i32, i32, i32, i32); 4] =
     [(KEY, 24, 46, 312, 64), (ON, 24, 164, 312, 44), (STARTUP, 24, 216, 312, 44), (QUIT, 24, 276, 312, 40)];
 const SIZE: (i32, i32) = (360, 360);
 
+static STARTS: AtomicBool = AtomicBool::new(false);
 static STATUS: AtomicIsize = AtomicIsize::new(0);
 static WAITING: AtomicBool = AtomicBool::new(false);
 /// lParam and key of the last press while waiting for a new key.
@@ -46,11 +47,18 @@ pub fn run() {
             return;
         }
         if find(BACKGROUND_CLASS).is_null() {
-            start_self(&["--background"]);
+            if !config::run_task() { start_self(&["--background"]) }
             for _ in 0..150 {
                 if !find(BACKGROUND_CLASS).is_null() { break }
                 std::thread::sleep(Duration::from_millis(20));
             }
+        }
+        let running = find(BACKGROUND_CLASS);
+        if !running.is_null() && !may_control(running) {
+            // It runs as administrator and this copy doesn't: let it open the window itself.
+            AllowSetForegroundWindow(u32::MAX);
+            PostMessageW(running, MSG_OPEN, 0, 0);
+            return;
         }
         let (class, instance) = (wide(SETTINGS_CLASS), GetModuleHandleW(null()));
         let wc = WNDCLASSW {
@@ -89,6 +97,12 @@ pub fn run() {
     }
 }
 
+/// Windows refuses messages sent to a more privileged program.
+unsafe fn may_control(w: HWND) -> bool {
+    SetLastError(0);
+    PostMessageW(w, MSG_PING, 0, 0) != 0 || GetLastError() != ERROR_ACCESS_DENIED
+}
+
 unsafe fn dark_title_bar(w: HWND) {
     let dwm = LoadLibraryW(wide("dwmapi.dll").as_ptr());
     if let Some(f) = GetProcAddress(dwm, c"DwmSetWindowAttribute".as_ptr().cast()) {
@@ -120,12 +134,13 @@ unsafe fn reload(w: HWND) {
 
 unsafe fn refresh(w: HWND) {
     let c = config::load();
+    STARTS.store(config::starts_with_windows(), Relaxed);
     let yes = |b| if b { "on" } else { "off" };
     // The button text is what screen readers say.
     for (id, text) in [
         (KEY, if WAITING.load(Relaxed) { "Press a key, or Escape to cancel".into() } else { format!("Play/Pause key: {}. Change", c.name) }),
         (ON, format!("Remap: {}", yes(c.on))),
-        (STARTUP, format!("Start with Windows: {}", yes(config::starts_with_windows()))),
+        (STARTUP, format!("Start with Windows: {}", yes(STARTS.load(Relaxed)))),
         (QUIT, "Quit".into()),
     ] {
         SetWindowTextW(GetDlgItem(w, id), wide(&text).as_ptr());
@@ -320,7 +335,7 @@ unsafe fn draw_button(d: &DRAWITEMSTRUCT) {
         }
         QUIT => text(c.dc, "Quit", px(14.0), true, RED, inside, CENTRE),
         id => {
-            let (label, on) = if id == ON { ("Remap on", config.on) } else { ("Start with Windows", config::starts_with_windows()) };
+            let (label, on) = if id == ON { ("Remap on", config.on) } else { ("Start with Windows", STARTS.load(Relaxed)) };
             text(c.dc, label, px(15.0), false, TEXT, inside, LEFT);
             let (tw, th) = (40.0 * s, 22.0 * s);
             let (tx, ty) = (fw - tw - 14.0 * s, (fh - th) / 2.0);

@@ -24,8 +24,9 @@ const REPEAT_GAP_MS: u32 = 1500;
 
 pub fn run() {
     unsafe {
-        CreateMutexW(null(), 0, wide("Local\\PlayPauseKey").as_ptr());
-        if GetLastError() == ERROR_ALREADY_EXISTS { return }
+        let only = CreateMutexW(null(), 0, wide("Local\\PlayPauseKey").as_ptr());
+        // Null: an administrator copy is running and this one may not touch its lock.
+        if only.is_null() || GetLastError() == ERROR_ALREADY_EXISTS { return }
         let class = wide(BACKGROUND_CLASS);
         let instance = GetModuleHandleW(null());
         let wc = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..zeroed() };
@@ -34,6 +35,8 @@ pub fn run() {
         // Never shown. A real window, not a message-only one, because those miss broadcasts (resume, Explorer restart).
         let w = CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), instance, null());
         WINDOW.store(w as isize, Relaxed);
+        // When running as administrator, Windows blocks messages from normal programs, Explorer included.
+        for m in [MSG_OPEN, TASKBAR_CREATED.load(Relaxed)] { ChangeWindowMessageFilterEx(w, m, MSGFLT_ALLOW, null_mut()); }
         // Rust's toolchain ships no import library for this DLL, hence the lookup by name.
         let wts = LoadLibraryW(wide("wtsapi32.dll").as_ptr());
         if let Some(f) = GetProcAddress(wts, c"WTSRegisterSessionNotification".as_ptr().cast()) {
@@ -163,6 +166,7 @@ unsafe extern "system" fn window_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_HOTKEY => play_pause(),
         MSG_RELOAD => return tray(w, NIM_MODIFY, apply(w)),
         MSG_RELEASE => release(w),
+        MSG_OPEN => start_self(&[]),
         // Windows can drop a hook around sleep or lock without saying so. Taking the key again is cheap.
         WM_POWERBROADCAST if wp == PBT_APMRESUMEAUTOMATIC as usize => { tray(w, NIM_MODIFY, apply(w)); }
         SESSION_CHANGE if wp == SESSION_UNLOCK => { tray(w, NIM_MODIFY, apply(w)); }

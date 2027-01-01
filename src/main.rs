@@ -24,6 +24,12 @@ pub const MSG_RELOAD: u32 = WM_APP + 1;
 /// Let go of the key while the settings window waits for a new one.
 pub const MSG_RELEASE: u32 = WM_APP + 2;
 
+/// Open the settings window. The only message a less privileged copy may send to an administrator one.
+pub const MSG_OPEN: u32 = WM_APP + 3;
+
+/// Does nothing. Shows whether this copy may send messages at all.
+pub const MSG_PING: u32 = WM_APP + 4;
+
 pub const STATUS_OFF: isize = 1;
 pub const STATUS_WORKING: isize = 2;
 pub const STATUS_TAKEN: isize = 3;

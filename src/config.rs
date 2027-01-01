@@ -1,7 +1,14 @@
-//! `settings.ini` next to the exe, and the "start with Windows" registry value.
+//! `settings.ini` next to the exe, and "start with Windows".
+//!
+//! Normally that is a registry value. An administrator copy in Program Files uses a scheduled task instead,
+//! the only way to start as administrator without a prompt. Never from another folder: normal programs could
+//! swap the exe there and be started as administrator.
 use crate::wide;
-use std::{fs, io, path::PathBuf, ptr::null_mut};
-use windows_sys::Win32::System::Registry::*;
+use std::{fs, io, os::windows::process::CommandExt, path::PathBuf, process::Command, ptr::null_mut};
+use windows_sys::Win32::{
+    System::{Registry::*, SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW},
+    UI::Shell::{IsUserAnAdmin, SHGetFolderPathW, CSIDL_PROGRAM_FILES},
+};
 
 pub struct Config {
     /// Windows virtual-key code.
@@ -39,8 +46,64 @@ fn command() -> Vec<u16> {
     wide(&format!("\"{}\" --background", std::env::current_exe().unwrap_or_default().display()))
 }
 
+const TASK: &str = "PlayPause Key";
+
+fn protected_folder() -> bool {
+    let mut b = [0u16; 260];
+    let ok = unsafe { SHGetFolderPathW(null_mut(), CSIDL_PROGRAM_FILES as i32, null_mut(), 0, b.as_mut_ptr()) } == 0;
+    let dir = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)]);
+    ok && !dir.is_empty() && std::env::current_exe().unwrap_or_default().starts_with(dir)
+}
+
+fn schtasks(args: &[&str]) -> Option<Vec<u8>> {
+    let mut b = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(b.as_mut_ptr(), 260) } as usize;
+    let exe = PathBuf::from(String::from_utf16_lossy(&b[..n])).join("schtasks.exe");
+    let out = Command::new(exe).args(args).creation_flags(CREATE_NO_WINDOW).output().ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Whether the administrator task exists. Only looked for where it can have been made.
+fn has_task() -> bool {
+    protected_folder() && schtasks(&["/Query", "/TN", TASK]).is_some()
+}
+
+/// Starts the background part through the task, so it gets administrator rights without a prompt.
+pub fn run_task() -> bool {
+    has_task() && schtasks(&["/Run", "/TN", TASK]).is_some()
+}
+
+fn create_task() -> bool {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let env = |n| std::env::var(n).unwrap_or_default();
+    let user = escape(&format!("{}\\{}", env("USERDOMAIN"), env("USERNAME")));
+    // No time limit (the default stops a task after 3 days), runs on battery, normal priority.
+    let xml = format!(r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts PlayPause Key as administrator at sign-in, so the key also works in administrator apps.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>
+  <Actions Context="Author"><Exec><Command>"{}"</Command><Arguments>--background</Arguments></Exec></Actions>
+</Task>"#, escape(&exe.display().to_string()));
+    // Kept next to the exe, not in Temp, where another program could change it before it is read.
+    let file = exe.with_file_name("startup-task.xml");
+    let bytes: Vec<u8> = [0xFEFF].into_iter().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    let ok = fs::write(&file, bytes).is_ok() && schtasks(&["/Create", "/F", "/TN", TASK, "/XML", &file.to_string_lossy()]).is_some();
+    let _ = fs::remove_file(file);
+    ok
+}
+
 /// True only if Windows would start this copy, so a moved folder shows as off.
 pub fn starts_with_windows() -> bool {
+    has_task() || in_registry()
+}
+
+fn in_registry() -> bool {
     let mut buf = [0u16; 1024];
     let mut size = 2048u32;
     let r = unsafe {
@@ -50,6 +113,15 @@ pub fn starts_with_windows() -> bool {
 }
 
 pub fn set_start_with_windows(on: bool) -> bool {
+    if protected_folder() && unsafe { IsUserAnAdmin() } != 0 {
+        // One way of starting at a time: drop the registry value, also one left by a copy in another folder.
+        set_registry(false);
+        return if on { create_task() } else { !has_task() || schtasks(&["/Delete", "/F", "/TN", TASK]).is_some() };
+    }
+    set_registry(on)
+}
+
+fn set_registry(on: bool) -> bool {
     let (run, value, cmd) = (wide(RUN), wide(VALUE), command());
     unsafe {
         if on {
